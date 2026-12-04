@@ -59,6 +59,36 @@ let tests =
             Check.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "Invoice.Orphan" ] ""
             Check.isEmpty r.Cleanup.UnusedPublic "Charge is called from the tests"
         }
+        test "a private method used from another part of a partial class is used" {
+            let r =
+                Core.analyzeFiles
+                    [ "A1.cs", "partial class A\n{\n    private void Helper() { }\n    private void Dead() { }\n}\n"
+                      "A2.cs", "partial class A\n{\n    public void Run() { Helper(); }\n}\n" ]
+                    Core.defaultOptions
+            Check.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "A.Dead" ] ""
+        }
+        test "baseline scores print with a decimal point in any culture" {
+            let e = { Kind = "method"; Name = "M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+                      Violations = []; Severity = Warning; Actions = []; Score = 1.2 }
+            let since = { Fixed = []; Improved = [ { Entry = e; BeforeScore = 2.5; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }
+            let saved = System.Globalization.CultureInfo.CurrentCulture
+            try
+                System.Globalization.CultureInfo.CurrentCulture <- System.Globalization.CultureInfo "sv-SE"
+                Check.stringContains (Report.renderSinceBaseline (Some since) 10) "score 2.5 → 1.2" ""
+            finally
+                System.Globalization.CultureInfo.CurrentCulture <- saved
+        }
+        test "names with backticks keep their code spans" {
+            let e = { Kind = "method"; Name = "A`1.M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+                      Violations = []; Severity = Warning; Actions = []; Score = 1.0 }
+            Check.stringContains (Report.renderQueue [ e ] 10) "``A`1.M``" "queue"
+            let since = { Fixed = [ e ]; Improved = [ { Entry = e; BeforeScore = 2.0; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }
+            let text = Report.renderSinceBaseline (Some since) 10
+            Check.stringContains text "- ``A`1.M`` (a.cs:1-2)\n" "fixed"
+            Check.stringContains text "- ``A`1.M`` (a.cs:1-2): score" "improved"
+            let cleanup = { UnusedPrivate = [ { Path = "a.cs"; Name = "A`1.M"; Line = 1 } ]; UnusedPublic = [] }
+            Check.stringContains (Report.renderCleanup cleanup) "``A`1.M``" "cleanup"
+        }
         test "the queue and its ignore markers" {
             let source = "class A\n{\n    // dotnet-metrics:ignore params\n    void M(int a, int b, int c, int d, int e) { }\n    void N(int a, int b, int c, int d, int e) { }\n}\n"
             let r = Core.analyzeFiles [ "A.cs", source ] Core.defaultOptions

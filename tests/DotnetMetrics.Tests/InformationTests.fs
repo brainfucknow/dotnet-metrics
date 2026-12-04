@@ -74,6 +74,22 @@ let tests =
                 Check.equal s.Unchanged 1 ""
                 Check.equal s.Improved.Head.Changed [ "cyclomatic", (5.0, 4.0) ] ""
             }
+            let at line score = { entry "M" score with Line = line }
+            test "overloads pair by line, not by rank" {
+                let before = [ at 10 10.0; at 20 5.0 ]
+                let s = Baseline.compareQueues before [ at 20 6.0; at 10 3.0 ] None
+                Check.equal (s.Improved |> List.map (fun c -> c.Entry.Line, c.BeforeScore)) [ 10, 10.0 ] ""
+                Check.equal (s.Worse |> List.map (fun c -> c.Entry.Line, c.BeforeScore)) [ 20, 5.0 ] ""
+                let s = Baseline.compareQueues before [ at 20 5.0 ] None
+                Check.equal (s.Fixed |> List.map _.Line) [ 10 ] ""
+                Check.equal s.Unchanged 1 ""
+                Check.isEmpty s.Improved ""
+            }
+            test "metrics compare as the JSON baseline rounds them" {
+                let withMi mi score = { entry "m" score with Metrics = [ "maintainability", mi ] }
+                let s = Baseline.compareQueues [ withMi 37.123 5.0 ] [ withMi 37.12345 4.0 ] None
+                Check.isEmpty s.Improved.Head.Changed ""
+            }
             test "an entry from a file not read is not fixed" {
                 let s = Baseline.compareQueues [ entry "gone" 1.0 ] [] (Some Set.empty)
                 Check.isEmpty s.Fixed ""

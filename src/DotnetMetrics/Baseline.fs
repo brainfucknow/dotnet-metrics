@@ -1,31 +1,34 @@
 /// The queue against one from an earlier run, to check what a refactor did.
-/// Entries match by kind, path and name; two definitions of one name pair up in order.
+/// Entries match by kind, path and name; two definitions of one name pair up
+/// at the same line first, then in line order.
 module DotnetMetrics.Baseline
 
-let private keyed (entries: QueueEntry list) =
+let private keyed (others: QueueEntry list) (entries: QueueEntry list) =
+    let lines = others |> List.map (fun e -> (e.Kind, e.Path, e.Name), e.Line) |> Set.ofList
     entries
-    |> List.mapFold
-        (fun seen (e: QueueEntry) ->
-            let k = e.Kind, e.Path, e.Name
-            let i = Map.tryFind k seen |> Option.defaultValue 0
-            ((k, i), e), Map.add k (i + 1) seen)
-        Map.empty
-    |> fst
+    |> List.indexed
+    |> List.groupBy (fun (_, e) -> e.Kind, e.Path, e.Name)
+    |> List.collect (fun (k, es) ->
+        es |> List.sortBy (fun (_, e) -> not (lines.Contains (k, e.Line)), e.Line) |> List.mapi (fun n (i, e) -> i, ((k, n), e)))
+    |> List.sortBy fst
+    |> List.map snd
+
+/// Numbers as a JSON report carries them, so a baseline read back compares equal.
+let private rounded (x: float) = System.Math.Round (x, 3)
 
 let private changedMetrics (before: QueueEntry) (after: QueueEntry) =
     let old = Map.ofList before.Metrics
     after.Metrics
     |> List.choose (fun (k, v) ->
         match Map.tryFind k old with
-        | Some o when o <> v -> Some (k, (o, v))
+        | Some o when rounded o <> rounded v -> Some (k, (o, v))
         | _ -> None)
 
-/// Scores as a JSON report carries them, so a baseline read back compares equal.
-let private score (e: QueueEntry) = System.Math.Round (e.Score, 3)
+let private score (e: QueueEntry) = rounded e.Score
 
 let compareQueues (before: QueueEntry list) (after: QueueEntry list) (analyzed: Set<string> option) =
-    let old = keyed before
-    let now = keyed after
+    let old = keyed after before
+    let now = keyed before after
     let oldBy = Map.ofList old
     let nowBy = Map.ofList now
     let both = now |> List.choose (fun (k, e) -> Map.tryFind k oldBy |> Option.map (fun b -> b, e))
