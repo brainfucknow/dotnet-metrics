@@ -199,6 +199,12 @@ dotnet build
 dotnet run --project tests/DotnetMetrics.Tests
 ```
 
+The tests use [Fuchu](https://github.com/mausch/Fuchu), with
+[FsCheck](https://fscheck.github.io/FsCheck/) properties through Fuchu.FsCheck.
+They run as a console program rather than under `dotnet test`; pass `/m` to run
+them in parallel. Assertions are Fuchu's `Assert.Equal` and `failtestf`,
+wrapped in a small `Check` module in `tests/DotnetMetrics.Tests/Support.fs`.
+
 The project uses [FSharpPlus](https://github.com/fsprojects/FSharpPlus) where it
 fits, for example in config validation, which accumulates every error with
 `traverse` and `zapp`. The agent skill for it is in `.claude/skills/fsharpplus`.

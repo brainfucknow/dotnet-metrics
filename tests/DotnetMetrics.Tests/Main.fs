@@ -1,6 +1,6 @@
 module DotnetMetrics.Tests.Main
 
-open Expecto
+open Fuchu
 
 [<EntryPoint>]
-let main argv = runTestsInAssemblyWithCLIArgs [] argv
+let main argv = defaultMainThisAssembly argv
