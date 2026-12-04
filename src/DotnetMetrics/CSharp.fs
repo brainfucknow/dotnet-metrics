@@ -39,11 +39,26 @@ let private closing =
           SyntaxKind.SemicolonToken
           SyntaxKind.CommaToken ]
 
+let private stringKinds =
+    set [ SyntaxKind.StringLiteralToken
+          SyntaxKind.Utf8StringLiteralToken
+          SyntaxKind.SingleLineRawStringLiteralToken
+          SyntaxKind.Utf8SingleLineRawStringLiteralToken
+          SyntaxKind.MultiLineRawStringLiteralToken
+          SyntaxKind.Utf8MultiLineRawStringLiteralToken
+          SyntaxKind.InterpolatedStringStartToken
+          SyntaxKind.InterpolatedVerbatimStringStartToken
+          SyntaxKind.InterpolatedSingleLineRawStringStartToken
+          SyntaxKind.InterpolatedMultiLineRawStringStartToken
+          SyntaxKind.InterpolatedStringTextToken
+          SyntaxKind.InterpolatedStringEndToken
+          SyntaxKind.InterpolatedRawStringEndToken ]
+
 let private tokenKind (t: SyntaxToken) =
     let k = t.Kind ()
     if k = SyntaxKind.IdentifierToken then Identifier
     elif k = SyntaxKind.NumericLiteralToken || k = SyntaxKind.CharacterLiteralToken then Literal
-    elif k.ToString().Contains "String" || k.ToString().Contains "RawString" then StringLiteral
+    elif stringKinds.Contains k then StringLiteral
     elif k = SyntaxKind.TrueKeyword || k = SyntaxKind.FalseKeyword || k = SyntaxKind.NullKeyword then Literal
     elif SyntaxFacts.IsKeywordKind k then Keyword
     elif closing.Contains k then Closing
@@ -238,7 +253,7 @@ let private lloc stop (n: SyntaxNode) =
     |> Seq.length
 
 let private unitOf (n: SyntaxNode) : ParsedUnit =
-    let helpers = n.DescendantNodes (fun d -> not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
+    let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
     let name, kind = nameAndKind n
@@ -297,9 +312,27 @@ let private inLoopBody (n: SyntaxNode) =
     |> Seq.takeWhile (fun a -> not (a :? AnonymousFunctionExpressionSyntax || a :? LocalFunctionStatementSyntax || a :? MemberDeclarationSyntax))
     |> Seq.exists loop
 
-let private hasStringLiteral (n: SyntaxNode) =
-    n.DescendantNodesAndSelf ()
-    |> Seq.exists (fun d -> d.IsKind SyntaxKind.StringLiteralExpression || d :? InterpolatedStringExpressionSyntax)
+/// Is e a string literal, or a + that adds one? Without types, conservatively
+/// nothing else is taken for a string.
+let rec private isStringValue (e: ExpressionSyntax) =
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> isStringValue p.Expression
+    | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.AddExpression -> isStringValue b.Left || isStringValue b.Right
+    | _ -> e.IsKind SyntaxKind.StringLiteralExpression || e :? InterpolatedStringExpressionSyntax
+
+let private isOne (e: ExpressionSyntax) = e.IsKind SyntaxKind.NumericLiteralExpression && e.ToString () = "1"
+
+/// Does b compare a Count() call with none, as Any() would?
+let private comparesCountWithNone (b: BinaryExpressionSyntax) =
+    let count, other, flipped = if isCountCall b.Left then b.Left, b.Right, false else b.Right, b.Left, true
+    isCountCall count
+    && match b.Kind (), flipped with
+       | (SyntaxKind.EqualsExpression | SyntaxKind.NotEqualsExpression), _
+       | SyntaxKind.GreaterThanExpression, false
+       | SyntaxKind.LessThanExpression, true -> isZero other
+       | SyntaxKind.GreaterThanOrEqualExpression, false
+       | SyntaxKind.LessThanOrEqualExpression, true -> isOne other
+       | _ -> false
 
 let private lints path (root: SyntaxNode) =
     let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
@@ -313,10 +346,15 @@ let private lints path (root: SyntaxNode) =
                   n.Ancestors () |> Seq.tryPick (function :? CatchClauseSyntax as c -> Some c | _ -> None)
                   |> Option.bind (fun c -> Option.ofObj c.Declaration) |> Option.map _.Identifier.Text
               if caught = Some name then yield at "rethrow-caught" n
-          | :? MethodDeclarationSyntax as m when m.Modifiers |> Seq.exists (fun t -> t.Text = "async") && m.ReturnType.ToString () = "void" ->
-              let ps = m.ParameterList.Parameters
-              let handler = ps.Count = 2 && not (isNull ps[1].Type) && ps[1].Type.ToString().EndsWith "EventArgs"
-              if not handler then yield at "async-void" n
+          | :? MethodDeclarationSyntax as m ->
+              if m.Modifiers |> Seq.exists (fun t -> t.Text = "async") && m.ReturnType.ToString () = "void" then
+                  let ps = m.ParameterList.Parameters
+                  let handler = ps.Count = 2 && not (isNull ps[1].Type) && ps[1].Type.ToString().EndsWith "EventArgs"
+                  if not handler then yield at "async-void" n
+              if m.Modifiers |> Seq.exists (fun t -> t.Text = "public") then
+                  let documented =
+                      m.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.SingleLineDocumentationCommentTrivia || t.IsKind SyntaxKind.MultiLineDocumentationCommentTrivia)
+                  if not documented then yield at "missing-docstring" n
           | :? InvocationExpressionSyntax as i ->
               let callee = i.Expression.ToString ()
               if callee = "GC.Collect" || callee = "System.GC.Collect" then yield at "gc-collect" n
@@ -329,15 +367,10 @@ let private lints path (root: SyntaxNode) =
               | _ -> ()
           | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
               if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at "bool-literal-comparison" n
-              if (isCountCall b.Left && isZero b.Right) || (isCountCall b.Right && isZero b.Left) then yield at "count-for-any" n
-          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.GreaterThanExpression ->
-              if isCountCall b.Left && isZero b.Right then yield at "count-for-any" n
-          | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.AddAssignmentExpression && inLoopBody n && hasStringLiteral a.Right ->
+              if comparesCountWithNone b then yield at "count-for-any" n
+          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at "count-for-any" n
+          | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.AddAssignmentExpression && inLoopBody n && isStringValue a.Right ->
               yield at "string-concat-in-loop" n
-          | :? MethodDeclarationSyntax as m when m.Modifiers |> Seq.exists (fun t -> t.Text = "public") ->
-              let documented =
-                  m.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.SingleLineDocumentationCommentTrivia || t.IsKind SyntaxKind.MultiLineDocumentationCommentTrivia)
-              if not documented then yield at "missing-docstring" n
           | _ -> () ]
 
 // --- the file -------------------------------------------------------------
