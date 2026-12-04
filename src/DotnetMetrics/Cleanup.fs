@@ -10,10 +10,18 @@ module DotnetMetrics.Cleanup
 
 let private candidateKinds = set [ "method"; "function" ]
 
-let private selfRefs (f: FunctionMetrics) =
-    f.References |> List.filter (fun r -> Syntax.referenceName r = f.SimpleName) |> List.length
+/// How often f's own body names it, as code in its language compares names.
+let private selfRefs language (f: FunctionMetrics) =
+    f.References |> List.filter (fun r -> Syntax.sameName language (Syntax.referenceName r) f.SimpleName) |> List.length
 
 let private mentionsOf (counts: Map<string, int>) name = Map.tryFind name counts |> Option.defaultValue 0
+
+/// Counts re-keyed the way code in language looks names up.
+let private keyed language (counts: Map<string, int>) =
+    counts |> Map.fold (fun acc k v -> let key = Syntax.nameKey language k in Map.add key (v + mentionsOf acc key) acc) Map.empty
+
+let private sum (maps: Map<string, int> seq) =
+    maps |> Seq.fold (fun acc m -> m |> Map.fold (fun a k v -> Map.add k (v + mentionsOf a k) a) acc) Map.empty
 
 let private candidates (file: FileMetrics) isPrivate =
     if file.Test then []
@@ -24,7 +32,8 @@ let private entry (file: FileMetrics) (f: FunctionMetrics) = { Path = file.Path;
 let unusedPrivate (files: FileMetrics list) =
     [ for file in files do
           for f in candidates file true do
-              if mentionsOf file.Mentions f.SimpleName - selfRefs f <= 0 then yield entry file f ]
+              let mentions = keyed file.Language file.Mentions
+              if mentionsOf mentions (Syntax.nameKey file.Language f.SimpleName) - selfRefs file.Language f <= 0 then yield entry file f ]
 
 let private namespacePattern (pattern: string) =
     System.Text.RegularExpressions.Regex ("^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace ("\\*", ".*") + "$")
@@ -32,9 +41,11 @@ let private namespacePattern (pattern: string) =
 /// Public methods and functions nothing in the project mentions, outside
 /// mentions included, API namespaces and paths left out.
 let unusedPublic (files: FileMetrics list) (outside: Map<string, int>) root (apiNamespaces: string list) (apiPaths: string list) =
-    let total =
-        files |> List.map _.Mentions |> List.append [ outside ]
-        |> List.fold (fun acc m -> m |> Map.fold (fun a k v -> Map.add k (v + mentionsOf a k) a) acc) Map.empty
+    // a VB file's mention of PROCESS calls Process; a C# or F# one doesn't
+    let caseless, exact = files |> List.partition (fun f -> Syntax.caseInsensitive f.Language)
+    let exactTotal = sum (outside :: (exact |> List.map _.Mentions))
+    let caselessTotal = sum (caseless |> List.map (fun f -> keyed f.Language f.Mentions))
+    let total name = mentionsOf exactTotal name + mentionsOf caselessTotal (Syntax.nameKey "vb" name)
     let patterns = apiNamespaces |> List.map namespacePattern
     let api (file: FileMetrics) =
         file.Namespaces |> List.exists (fun ns -> patterns |> List.exists (fun p -> p.IsMatch ns))
@@ -42,4 +53,4 @@ let unusedPublic (files: FileMetrics list) (outside: Map<string, int>) root (api
     [ for file in files do
           if not (api file) then
               for f in candidates file false do
-                  if mentionsOf total f.SimpleName - selfRefs f <= 0 then yield entry file f ]
+                  if total f.SimpleName - selfRefs file.Language f <= 0 then yield entry file f ]

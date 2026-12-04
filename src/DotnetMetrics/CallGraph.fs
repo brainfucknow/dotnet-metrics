@@ -17,16 +17,20 @@ let annotate (files: FileMetrics list) =
               if not f.Test then
                   for j, fn in List.indexed f.Functions do
                       if fn.Kind <> "test" then yield { File = i; Index = j }, fn ]
+    // VB resolves a name whatever its case; C# and F# only as written
     let byName = nodes |> List.groupBy (fun (_, fn) -> fn.SimpleName) |> Map.ofList
-    let containers = nodes |> List.map (fun (_, fn) -> fn.Container) |> Set.ofList
-    let inContainer (q: string) (fn: FunctionMetrics) = fn.Container = q || fn.Container.EndsWith ("." + q)
+    let byLowerName = nodes |> List.groupBy (fun (_, fn) -> Syntax.nameKey "vb" fn.SimpleName) |> Map.ofList
+    let containers = nodes |> List.map (fun (_, fn) -> fn.Container) |> List.distinct
     let instance (q: string) = q = "this" || q = "base" || q = "x" || q.StartsWith "_" || System.Char.IsLower q[0]
     let resolve (caller: Node) (callerFn: FunctionMetrics) (reference: string) =
+        let language = fs[caller.File].Language
         let name = Syntax.referenceName reference
         let qualifier = if name = reference then None else Some (reference.Substring (0, reference.Length - name.Length - 1))
-        match Map.tryFind name byName, qualifier with
+        let named = if Syntax.caseInsensitive language then Map.tryFind (Syntax.nameKey language name) byLowerName else Map.tryFind name byName
+        let inContainer q (fn: FunctionMetrics) = Syntax.endsWithName language fn.Container q
+        match named, qualifier with
         | None, _ -> []
-        | Some candidates, Some q when containers |> Set.exists (fun c -> c = q || c.EndsWith ("." + q)) ->
+        | Some candidates, Some q when containers |> List.exists (fun c -> Syntax.endsWithName language c q) ->
             candidates |> List.filter (fun (n, fn) -> n <> caller && inContainer q fn) |> List.map fst
         | Some _, Some q when not (instance q) -> []
         | Some candidates, _ ->

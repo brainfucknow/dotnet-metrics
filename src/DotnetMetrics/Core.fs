@@ -181,13 +181,19 @@ let dependencyEdges (files: FileMetrics list) =
         |> List.groupBy fst
         |> Map.ofList
         |> Map.map (fun _ xs -> List.map snd xs)
+    // VB finds a type whatever case it is written in; C# and F# only as declared
+    let declaredByLower =
+        declaredBy |> Map.toList |> List.groupBy (fst >> Syntax.nameKey "vb") |> List.map (fun (k, xs) -> k, xs |> List.collect snd) |> Map.ofList
     let visible (a: FileMetrics) (b: FileMetrics) =
         let enclosing = a.Namespaces |> List.collect (fun ns -> let parts = ns.Split '.' in [ for i in 1 .. parts.Length -> String.concat "." parts[.. i - 1] ])
-        let scope = Set.ofList (enclosing @ a.Imports)
-        b.Namespaces.IsEmpty || b.Namespaces |> List.exists scope.Contains
+        let scope = (enclosing @ a.Imports) |> List.map (Syntax.nameKey a.Language) |> Set.ofList
+        b.Namespaces.IsEmpty || b.Namespaces |> List.exists (Syntax.nameKey a.Language >> scope.Contains)
+    let declaring (a: FileMetrics) name =
+        if Syntax.caseInsensitive a.Language then Map.tryFind (Syntax.nameKey a.Language name) declaredByLower else Map.tryFind name declaredBy
+        |> Option.defaultValue []
     [ for a in files do
           for KeyValue (name, _) in a.Mentions do
-              for b in Map.tryFind name declaredBy |> Option.defaultValue [] do
+              for b in declaring a name do
                   if b.Path <> a.Path && visible a b then yield a.Path, b.Path ]
     |> List.distinct
 

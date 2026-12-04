@@ -98,6 +98,22 @@ let referenceName (reference: string) =
     | -1 -> reference
     | i -> reference.Substring (i + 1)
 
+/// Does code in a language name things regardless of case, as VB does?
+let caseInsensitive (language: string) = language = "vb"
+
+let private comparison language =
+    if caseInsensitive language then System.StringComparison.OrdinalIgnoreCase else System.StringComparison.Ordinal
+
+/// Do two names mean the same thing to code in language?
+let sameName language (a: string) (b: string) = System.String.Equals (a, b, comparison language)
+
+/// Does name end with .suffix, or equal it, to code in language?
+let endsWithName language (name: string) (suffix: string) =
+    sameName language name suffix || name.EndsWith ("." + suffix, comparison language)
+
+/// A name as a key that code in language would look it up by.
+let nameKey language (name: string) = if caseInsensitive language then name.ToLowerInvariant () else name
+
 let mentions (tokens: Token seq) =
     tokens |> Seq.filter (fun t -> t.Kind = Identifier) |> Seq.countBy _.Text |> Map.ofSeq
 

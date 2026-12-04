@@ -179,7 +179,10 @@ qualifier that names no project type, such as `List.map`, resolves to nothing.
 Overrides, interface implementations, attributed members, operators, VB
 `Handles` event handlers and public members of types with a base list are never
 cleanup candidates. VB members are `Public` unless they say otherwise, so only
-an explicit `Private` makes one private.
+an explicit `Private` makes one private. VB code names things regardless of case, so a
+reference from a VB file matches `Helper` whether it is written `helper` or
+`HELPER`, and so do its type names and `Imports`. C# and F# references match
+only as written.
 
 ## Not ported
 

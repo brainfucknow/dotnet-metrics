@@ -115,6 +115,29 @@ let tests =
             let b = vb "Class B\n    Function G(q As Integer) As Integer\n        Dim w = q + 1\n        Return w * 2\n    End Function\nEnd Class\n" |> unitNamed "G"
             Expect.equal a.Tokens b.Tokens ""
         }
+        test "VB names match whatever their case" {
+            let source = "Class A\n    Private Function Helper() As Integer\n        Return 1\n    End Function\n    Private Function Stale() As Integer\n        Return 2\n    End Function\n    Public Function Run() As Integer\n        Return HELPER()\n    End Function\nEnd Class\n"
+            let r = Core.analyzeFiles [ "A.vb", source ] Core.defaultOptions
+            Expect.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "A.Stale" ] "HELPER() calls Helper"
+            let helper = r.Files.Head |> unitNamed "Helper"
+            Expect.equal helper.FanIn (Some 1) ""
+        }
+        test "C# names still match only as written" {
+            let source = "class A\n{\n    private int Helper() => 1;\n    public int Run() => helper();\n}\n"
+            let r = Core.analyzeFiles [ "A.cs", source ] Core.defaultOptions
+            Expect.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "A.Helper" ] "helper() is another name in C#"
+        }
+        test "VB code calls into C# whatever the case" {
+            let r =
+                Core.analyzeFiles
+                    [ "Tax.cs", "namespace Shop;\npublic static class Tax { public static decimal Apply(decimal n) => n; }"
+                      "Invoice.vb", "Imports shop\nNamespace Billing\n    Public Class Invoice\n        Public Function Total(n As Decimal) As Decimal\n            Return TAX.apply(n)\n        End Function\n    End Class\nEnd Namespace\n" ]
+                    Core.defaultOptions
+            Expect.equal r.Edges [ "Invoice.vb", "Tax.cs" ] "Imports shop reaches namespace Shop"
+            let apply = r.Files |> List.find (fun f -> f.Path = "Tax.cs") |> unitNamed "Apply"
+            Expect.equal apply.FanIn (Some 1) ""
+            Expect.equal (r.Cleanup.UnusedPublic |> List.map _.Name) [ "Invoice.Total" ] "apply counts as a use of Apply; nothing calls Total"
+        }
         test "a project mixing VB and C# couples across languages" {
             let r =
                 Core.analyzeFiles
