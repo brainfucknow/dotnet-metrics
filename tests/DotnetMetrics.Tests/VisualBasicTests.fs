@@ -110,6 +110,32 @@ let tests =
             let file = vb "Class A\n    ' dotnet-metrics:ignore cyclomatic\n    Sub M()\n    End Sub\nEnd Class\n"
             Check.equal (file.Ignores |> List.map (fun m -> m.From, m.To, m.Rules)) [ 3, 4, Some (set [ "cyclomatic" ]) ] ""
         }
+        test "+= in a loop is string concatenation only when it adds a string" {
+            let rules body = (vb ("Class A\n    Sub F(xs As Integer())\n        Dim n = 0\n        Dim s = \"\"\n        For Each x In xs\n            " + body + "\n        Next\n    End Sub\nEnd Class\n")).Lints |> List.map _.Rule
+            Check.isEmpty (rules "n += \"abc\".Length") "an Integer added to"
+            Check.isEmpty (rules "n += F(\"abc\")") "a call that takes a string"
+            Check.equal (rules "s += \"x\"") [ "string-concat-in-loop" ] ""
+            Check.equal (rules "s += x & \",\"") [ "string-concat-in-loop" ] ""
+            Check.equal (rules "s &= \"x\"") [ "string-concat-in-loop" ] ""
+        }
+        test "public Functions are checked for doc comments" {
+            let rules = (vb "Class A\n    Public Function F() As Integer\n        Return 1\n    End Function\n    ''' <summary>Documented.</summary>\n    Public Function G() As Integer\n        Return 1\n    End Function\nEnd Class\n").Lints |> List.map _.Rule
+            Check.equal rules [ "missing-docstring" ] ""
+        }
+        test "count-for-any in every spelling of more than none" {
+            for cond in [ "xs.Count() > 0"; "0 < xs.Count()"; "xs.Count() >= 1"; "1 <= xs.Count()"; "xs.Count() <> 0"; "0 <> xs.Count()"; "xs.Count() = 0" ] do
+                let rules = (vb ("Class A\n    Function F(xs As Integer()) As Boolean\n        Return " + cond + "\n    End Function\nEnd Class\n")).Lints |> List.map _.Rule
+                Check.equal rules [ "count-for-any" ] cond
+            for cond in [ "xs.Count() > 1"; "xs.Count() >= 0"; "xs.Count() < 0" ] do
+                Check.isEmpty (vb ("Class A\n    Function F(xs As Integer()) As Boolean\n        Return " + cond + "\n    End Function\nEnd Class\n")).Lints cond
+        }
+        test "VB lints and pins ignore case" {
+            let file = vb "Class A\n    Shared Sub main()\n    End Sub\n    <fact> Sub T()\n    End Sub\n    <xunit.factattribute> Sub U()\n    End Sub\n    Sub F(xs As Integer(), t As Task)\n        If xs.count() > 0 Then t.wait()\n        t.getawaiter().getresult()\n    End Sub\nEnd Class\n"
+            Check.isTrue (unitNamed "main" file).Pinned "main is Main"
+            Check.equal (unitNamed "T" file).Kind "test" "<fact> is <Fact>"
+            Check.equal (unitNamed "U" file).Kind "test" "<xunit.factattribute> is <Fact>"
+            Check.equal (file.Lints |> List.map _.Rule |> List.sort) [ "blocking-wait"; "blocking-wait"; "count-for-any" ] ""
+        }
         test "same shape as other names compresses alike" {
             let a = vb "Class A\n    Function F(x As Integer) As Integer\n        Dim y = x + 1\n        Return y * 2\n    End Function\nEnd Class\n" |> unitNamed "F"
             let b = vb "Class B\n    Function G(q As Integer) As Integer\n        Dim w = q + 1\n        Return w * 2\n    End Function\nEnd Class\n" |> unitNamed "G"

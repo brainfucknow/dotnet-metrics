@@ -182,7 +182,7 @@ let private header (n: SyntaxNode) : DeclarationStatementSyntax =
 
 let private attributes (n: SyntaxNode) =
     match header n with
-    | :? MethodBaseSyntax as m -> m.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeName (a.Name.ToString ())) |> List.ofSeq
+    | :? MethodBaseSyntax as m -> m.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeNameIn "vb" (a.Name.ToString ())) |> List.ofSeq
     | _ -> []
 
 let private modifiers (n: SyntaxNode) =
@@ -226,7 +226,7 @@ let private pinned (n: SyntaxNode) name =
     || [ "overrides"; "mustoverride"; "partial" ] |> List.exists ms.Contains
     || handlesOrImplements
     || inInterface n
-    || pinnedNames.Contains name
+    || pinnedNames |> Set.exists (sameName "vb" name)
     || (typeHasBase && not (isPrivate n))
 
 let private lloc (n: SyntaxNode) =
@@ -237,7 +237,7 @@ let private lloc (n: SyntaxNode) =
 let private unitOf (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
-    let kind = if kind = "method" && attributes n |> List.exists testAttributes.Contains then "test" else kind
+    let kind = if kind = "method" && attributes n |> List.exists (isTestAttribute "vb") then "test" else kind
     let code =
         match n with
         | :? MethodBlockBaseSyntax as m ->
@@ -276,7 +276,7 @@ let private isCountCall (e: ExpressionSyntax) =
     | :? InvocationExpressionSyntax as i ->
         (isNull i.ArgumentList || i.ArgumentList.Arguments.Count = 0)
         && (match i.Expression with
-            | :? MemberAccessExpressionSyntax as m -> m.Name.Identifier.ValueText = "Count"
+            | :? MemberAccessExpressionSyntax as m -> sameName "vb" m.Name.Identifier.ValueText "Count"
             | _ -> false)
     | _ -> false
 
@@ -285,9 +285,27 @@ let private inLoopBody (n: SyntaxNode) =
     |> Seq.takeWhile (fun a -> not (a :? LambdaExpressionSyntax || isUnitNode a))
     |> Seq.exists loop
 
-let private hasStringLiteral (n: SyntaxNode) =
-    n.DescendantNodesAndSelf ()
-    |> Seq.exists (fun d -> d.IsKind SyntaxKind.StringLiteralExpression || d :? InterpolatedStringExpressionSyntax)
+/// Is e a string literal, a & concatenation, or a + that adds a string?
+/// Without types, conservatively nothing else is taken for a string.
+let rec private isStringValue (e: ExpressionSyntax) =
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> isStringValue p.Expression
+    | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.AddExpression -> isStringValue b.Left || isStringValue b.Right
+    | _ -> e.IsKind SyntaxKind.ConcatenateExpression || e.IsKind SyntaxKind.StringLiteralExpression || e :? InterpolatedStringExpressionSyntax
+
+let private isOne (e: ExpressionSyntax) = e.IsKind SyntaxKind.NumericLiteralExpression && e.ToString () = "1"
+
+/// Does b compare a Count() call with none, as Any() would?
+let private comparesCountWithNone (b: BinaryExpressionSyntax) =
+    let count, other, flipped = if isCountCall b.Left then b.Left, b.Right, false else b.Right, b.Left, true
+    isCountCall count
+    && match b.Kind (), flipped with
+       | (SyntaxKind.EqualsExpression | SyntaxKind.NotEqualsExpression), _
+       | SyntaxKind.GreaterThanExpression, false
+       | SyntaxKind.LessThanExpression, true -> isZero other
+       | SyntaxKind.GreaterThanOrEqualExpression, false
+       | SyntaxKind.LessThanOrEqualExpression, true -> isOne other
+       | _ -> false
 
 let private lints path (root: SyntaxNode) =
     let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
@@ -305,31 +323,33 @@ let private lints path (root: SyntaxNode) =
                   |> Option.map _.Identifier.ValueText
               if caught |> Option.exists (fun c -> System.String.Equals (c, name, System.StringComparison.OrdinalIgnoreCase)) then
                   yield at "rethrow-caught" n
-          | :? MethodBlockSyntax as m when m.IsKind SyntaxKind.SubBlock ->
+          | :? MethodBlockSyntax as m ->
               let s = m.SubOrFunctionStatement
               let isAsync = s.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.AsyncKeyword)
               let ps = if isNull s.ParameterList then 0 else s.ParameterList.Parameters.Count
               let handler = not (isNull s.HandlesClause) || ps = 2
-              if isAsync && not handler then yield at "async-void" n
+              if m.IsKind SyntaxKind.SubBlock && isAsync && not handler then yield at "async-void" n
               let isPublic = s.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.PublicKeyword)
               let documented = s.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.DocumentationCommentTrivia)
               if isPublic && not documented then yield at "missing-docstring" n
           | :? InvocationExpressionSyntax as i when not (isNull i.Expression) ->
               let callee = i.Expression.ToString ()
-              if callee = "GC.Collect" || callee = "System.GC.Collect" then yield at "gc-collect" n
+              if sameName "vb" callee "GC.Collect" || sameName "vb" callee "System.GC.Collect" then yield at "gc-collect" n
               match i.Expression with
               | :? MemberAccessExpressionSyntax as m when isNull i.ArgumentList || i.ArgumentList.Arguments.Count = 0 ->
                   let name = m.Name.Identifier.ValueText
                   let blocking =
-                      name = "Wait" || name = "GetResult" && not (isNull m.Expression) && m.Expression.ToString().EndsWith "GetAwaiter()"
+                      sameName "vb" name "Wait"
+                      || sameName "vb" name "GetResult"
+                         && not (isNull m.Expression)
+                         && m.Expression.ToString().EndsWith ("GetAwaiter()", System.StringComparison.OrdinalIgnoreCase)
                   if blocking then yield at "blocking-wait" n
               | _ -> ()
           | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
               if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at "bool-literal-comparison" n
-              if (isCountCall b.Left && isZero b.Right) || (isCountCall b.Right && isZero b.Left) then yield at "count-for-any" n
-          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.GreaterThanExpression ->
-              if isCountCall b.Left && isZero b.Right then yield at "count-for-any" n
-          | :? AssignmentStatementSyntax as a when (a.IsKind SyntaxKind.ConcatenateAssignmentStatement || a.IsKind SyntaxKind.AddAssignmentStatement) && inLoopBody n && hasStringLiteral a.Right ->
+              if comparesCountWithNone b then yield at "count-for-any" n
+          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at "count-for-any" n
+          | :? AssignmentStatementSyntax as a when (a.IsKind SyntaxKind.ConcatenateAssignmentStatement || a.IsKind SyntaxKind.AddAssignmentStatement && isStringValue a.Right) && inLoopBody n ->
               yield at "string-concat-in-loop" n
           | _ -> () ]
 
