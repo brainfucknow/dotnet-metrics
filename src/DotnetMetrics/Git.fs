@@ -14,20 +14,25 @@ let private run (args: string list) (input: string option) =
         for a in args do info.ArgumentList.Add a
         use p = Process.Start info
         let err = p.StandardError.ReadToEndAsync ()
-        input |> Option.iter (fun text -> p.StandardInput.Write text; p.StandardInput.Close ())
+        // git cat-file --batch answers as it reads, so stdin is fed while stdout drains.
+        let write =
+            match input with
+            | Some text -> Threading.Tasks.Task.Run (fun () -> p.StandardInput.Write text; p.StandardInput.Close ())
+            | None -> Threading.Tasks.Task.CompletedTask
         use out = new MemoryStream ()
         p.StandardOutput.BaseStream.CopyTo out
         p.WaitForExit ()
         err.Wait ()
+        write.Wait ()
         if p.ExitCode = 0 then Some (out.ToArray ()) else None
     with _ -> None
 
 let private text (bytes: byte array) = Encoding.UTF8.GetString bytes
 
+/// Counts the paths in git log -z --name-only output.
 let parseLog dir (log: string) =
-    log.Split '\n'
-    |> Seq.map _.TrimEnd('\r')
-    |> Seq.filter (String.IsNullOrWhiteSpace >> not)
+    log.Split '\000'
+    |> Seq.filter (String.IsNullOrEmpty >> not)
     |> Seq.countBy (Paths.prefixed dir)
     |> Map.ofSeq
 
@@ -38,7 +43,7 @@ let private maxSinceDays = 15000
 /// How many commits touched each file under dir in the last days days.
 let changes dir days =
     let since = if days <= maxSinceDays then [ $"--since={days}.days" ] else []
-    run ([ "-C"; dir; "log" ] @ since @ [ "--no-merges"; "--name-only"; "--format="; "--relative" ]) None
+    run ([ "-c"; "core.quotePath=false"; "-C"; dir; "log" ] @ since @ [ "--no-merges"; "--name-only"; "-z"; "--format="; "--relative" ]) None
     |> Option.map (text >> parseLog dir)
 
 /// What git ignores under dir, relative to it; directories end with a slash.

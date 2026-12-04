@@ -95,4 +95,57 @@ let tests =
             Check.equal (files |> List.map fst |> List.map Path.GetFileName) [ "A.cs"; "B.fs" ] "Gen.cs is ignored"
             Check.equal ((snd files.Head).GetInt32 ()) 3 ""
         }
+        test "a directory symlink loop lists each file once" {
+            use tree = new TempTree ([ "a/A.cs", "class A { }" ])
+            Directory.CreateSymbolicLink (Path.Combine (tree.Root, "a", "up"), "..") |> ignore
+            Check.equal (Core.sourceFiles tree.Root |> List.map Path.GetFileName) [ "A.cs" ] ""
+        }
+        test "churn counts files whose names git would quote" {
+            let names = [ "src/Café.cs"; "src/Q\"t\tab.cs"; "src/back\\slash.cs" ]
+            use tree = new TempTree (names |> List.map (fun n -> n, "class C { }\n"))
+            git tree.Root "init -q"
+            for i in 1 .. 2 do
+                for n in names do File.AppendAllText (Path.Combine (tree.Root, n), $"// change {i}\n")
+                git tree.Root "add -A"
+                git tree.Root $"commit -q -m change{i}"
+            let changes = Git.changes tree.Root 90 |> Option.get
+            for n in names do
+                Check.equal (Map.tryFind (Paths.prefixed tree.Root n) changes) (Some 2) n
+        }
+        test "an option missing its value is bad usage" {
+            use tree = new TempTree (project)
+            let json = Path.Combine (tree.Root, "json")
+            let o = run [ tree.Root; "--no-git"; "--exclude"; "--format"; json ]
+            Check.equal o.Exit 2 ""
+            Check.stringContains o.Err.Value "--exclude takes a glob" ""
+            Check.isFalse (File.Exists json) "nothing written"
+            for opt in [ "--config"; "--baseline"; "--format"; "--top" ] do
+                Check.equal (run [ tree.Root; opt; "--no-git" ]).Exit 2 opt
+            Check.equal (run [ tree.Root; "--no-git"; "--exclude"; "src/B.fs"; "--format"; "json" ]).Exit 0 "a real glob"
+        }
+        test "an unwritable output file is an error, not a crash" {
+            use tree = new TempTree (project)
+            let o = run [ tree.Root; Path.Combine (tree.Root, "no", "such", "x.md"); "--no-git" ]
+            Check.equal o.Exit 1 ""
+            Check.stringContains o.Err.Value "cannot write" ""
+        }
+        test "sarif uris are percent-encoded" {
+            let config = """{ "thresholds": { "cyclomatic": { "warning": 1 } } }"""
+            use tree = new TempTree ([ ".dotnet-metrics.json", config; "sub dir/E#1 ä.cs", snd project.Head ])
+            use doc = JsonDocument.Parse (run [ tree.Root; "--no-git"; "--format"; "sarif" ]).Out.Value
+            let prop (name: string) (e: JsonElement) = e.GetProperty name
+            let first (e: JsonElement) = e.Item 0
+            let results = doc.RootElement |> prop "runs" |> first |> prop "results"
+            let uris =
+                [ for r in results.EnumerateArray () do
+                      yield (r |> prop "locations" |> first |> prop "physicalLocation" |> prop "artifactLocation" |> prop "uri").GetString () ]
+            Check.isNonEmpty uris ""
+            for u in uris do Check.stringContains u "sub%20dir/E%231%20%C3%A4.cs" ""
+        }
+        test "excludes ignore a leading ./ and backslashes" {
+            Check.isTrue (Paths.globMatch "./Keep/**" "Keep/a.cs") "./"
+            Check.isTrue (Paths.globMatch "Keep\\**" "Keep/a.cs") "backslash"
+            Check.isTrue (Paths.excluded [ ".\\Keep\\a.cs" ] "Keep/a.cs") ".\\"
+            Check.isFalse (Paths.globMatch "./Keep/**" "Other/a.cs") ""
+        }
     ]
