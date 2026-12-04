@@ -2,8 +2,8 @@
 ///
 ///   dotnet-metrics <dir> [out] [options]
 ///
-/// Exits 2 on bad usage or when <dir> does not exist. A file that cannot be
-/// read does not fail the run: the report lists it under Files not analyzed.
+/// Exits 2 on bad usage or when <dir> does not exist, and 1 when out cannot be
+/// written. A file that cannot be read does not fail the run: the report lists it under Files not analyzed.
 module DotnetMetrics.Program
 
 open System
@@ -75,10 +75,10 @@ let private count (text: string) =
 
 /// The options args ask for, or what makes no sense in them.
 let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> =
-    let value (parse: string -> 'a option) error (set: 'a -> Options) rest =
+    let value (parse: string -> 'a option) error (set: 'a -> Options) (rest: string list) =
         match rest with
-        | v :: more -> parse v |> Option.toResultWith error >>= fun x -> parseArgs (set x) more
-        | [] -> Error error
+        | v :: more when not (v.StartsWith "--") -> parse v |> Option.toResultWith error >>= fun x -> parseArgs (set x) more
+        | _ -> Error error
     match args with
     | [] -> Ok { opts with Paths = List.rev opts.Paths }
     | ("-h" | "--help") :: _ -> Ok { opts with Help = true }
@@ -158,8 +158,11 @@ let run (args: string list) : Outcome =
                 let text = render result opts out
                 match out with
                 | Some file ->
-                    File.WriteAllText (file, text)
-                    { Exit = 0; Out = Some ("wrote " + file); Err = None }
+                    try
+                        File.WriteAllText (file, text)
+                        { Exit = 0; Out = Some ("wrote " + file); Err = None }
+                    with :? IOException | :? UnauthorizedAccessException as e ->
+                        { Exit = 1; Out = None; Err = Some $"cannot write {file}: {e.Message}" }
                 | None -> { Exit = 0; Out = Some text; Err = None }
 
 [<EntryPoint>]
