@@ -10,6 +10,7 @@
     <Compile Include="InformationTests.fs" />
     <Compile Include="CSharpTests.fs" />
     <Compile Include="FSharpTests.fs" />
+    <Compile Include="VisualBasicTests.fs" />
     <Compile Include="ProjectTests.fs" />
     <Compile Include="CliTests.fs" />
     <Compile Include="Main.fs" />

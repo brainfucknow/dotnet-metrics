@@ -36,7 +36,7 @@ let normalize (locals: Set<string>) (tokens: Token seq) =
     |> fst
     |> List.rev
 
-let private marker = Regex ("^(?://+|/\\*+|\\(\\*+)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
+let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 
 /// The ignore markers among comments (line, column, text). A marker covers the
 /// widest of the extents (first line, last line) that start first after it,

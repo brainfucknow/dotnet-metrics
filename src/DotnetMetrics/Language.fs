@@ -9,6 +9,7 @@ type Adapter =
 
 let private languages =
     [ { Id = "csharp"; Extensions = set [ "cs" ]; Parse = CSharp.parse }
+      { Id = "vb"; Extensions = set [ "vb" ]; Parse = VisualBasic.parse }
       { Id = "fsharp"; Extensions = set [ "fs"; "fsx" ]; Parse = FSharpLang.parse } ]
 
 let private extension (path: string) =

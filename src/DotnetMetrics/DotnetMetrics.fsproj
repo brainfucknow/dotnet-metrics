@@ -5,7 +5,7 @@
     <ToolCommandName>dotnet-metrics</ToolCommandName>
     <PackageId>DotnetMetrics</PackageId>
     <Version>0.1.0</Version>
-    <Description>Code metrics for C# and F#: complexity, Halstead, maintainability, coupling, hotspots, unusual changes, near-duplicates and a ranked refactoring queue.</Description>
+    <Description>Code metrics for C#, F# and Visual Basic: complexity, Halstead, maintainability, coupling, hotspots, unusual changes, near-duplicates and a ranked refactoring queue.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
@@ -30,6 +30,7 @@
     <Compile Include="Lint.fs" />
     <Compile Include="Syntax.fs" />
     <Compile Include="CSharp.fs" />
+    <Compile Include="VisualBasic.fs" />
     <Compile Include="FSharpLang.fs" />
     <Compile Include="Language.fs" />
     <Compile Include="Git.fs" />
@@ -51,5 +52,6 @@
     <PackageReference Include="FSharpPlus" Version="1.9.1" />
     <PackageReference Include="FSharp.Compiler.Service" Version="43.10.115" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="4.14.0" />
   </ItemGroup>
 </Project>

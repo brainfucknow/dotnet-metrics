@@ -29,7 +29,8 @@ open DotnetMetrics.Syntax
 let private checker = lazy (FSharpChecker.Create ())
 
 let private parseTree path source =
-    let options = { FSharpParsingOptions.Default with SourceFiles = [| path |] }
+    // as an application's last file, so one with no module declaration parses
+    let options = { FSharpParsingOptions.Default with SourceFiles = [| path |]; IsExe = true }
     let results = checker.Value.ParseFile (path, SourceText.ofString source, options) |> Async.RunSynchronously
     if results.ParseHadErrors then
         let first =

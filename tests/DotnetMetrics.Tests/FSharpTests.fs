@@ -60,6 +60,10 @@ let tests =
             let file = fsharp "module M\nlet f xs = if List.length xs = 0 then xs @ [ 1 ] else xs\nlet g acc = acc @ [ 1 ]\nlet h () = try () with _ -> ()\n"
             Expect.equal (file.Lints |> List.map _.Rule |> List.sort) [ "empty-catch"; "length-for-empty"; "list-append-single"; "list-append-single" ] ""
         }
+        test "a program file needs no module declaration" {
+            let file = Core.analyzeSource "Program.fs" "open System\n\n[<EntryPoint>]\nlet main argv =\n    if argv.Length > 0 then 1 else 0\n"
+            Expect.equal (unitNamed "main" file).Cyclomatic 2 ""
+        }
         test "a parse error is reported" {
             Expect.throws (fun () -> fsharp "module M\nlet x = (" |> ignore) ""
         }
