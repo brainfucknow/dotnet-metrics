@@ -230,11 +230,11 @@ let rec private flowOf (parentOp: string option) (e: SynExpr) : Flow =
     | _ -> all (children e)
 
 /// A binding's body as its own: a function bound to a lambda or `function`
-/// doesn't nest what it holds.
-let private bodyFlow (e: SynExpr) =
-    match stripTyped e with
-    | SynExpr.Lambda _
-    | SynExpr.MatchLambda _ as lambda ->
+/// doesn't nest what it holds. One with parameters returns that lambda, so it does.
+let private bodyFlow (SynBinding (headPat = head; expr = e)) =
+    match head, stripTyped e with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)), _ -> flowOf None e
+    | _, (SynExpr.Lambda _ | SynExpr.MatchLambda _ as lambda) ->
         match flowOf None lambda with
         | Deep f -> f
         | f -> f
@@ -363,7 +363,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Operators = ofKind [ Keyword; Operator ]
           Operands = ofKind [ Identifier; Literal; StringLiteral ]
           Decisions = decisions body
-          Flow = bodyFlow body
+          Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           References = references locals ts }

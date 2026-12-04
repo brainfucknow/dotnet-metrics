@@ -96,6 +96,11 @@ let tests =
                 Check.equal (unitNamed name file).Nesting 1 name
             Check.equal (unitNamed "k" file).Cognitive 2 "an if inside a lambda argument is still nested"
         }
+        test "a lambda returned by a function or getter is still nested" {
+            let file = fsharp "module M\nlet f a = fun x -> if x then a else 2\ntype C () =\n    member _.P with get () = fun x -> if x then 1 else 0\n"
+            Check.equal (unitNamed "f" file).Cognitive 2 "a closure returned from a function"
+            Check.equal (unitNamed "P" file).Cognitive 2 "a closure returned from a getter"
+        }
         test "when guards on exception handlers are decisions" {
             let file = fsharp "module M\nlet f g =\n    try g ()\n    with\n    | :? System.ArgumentException when g () > 0 -> 1\n    | _ -> 0\n"
             Check.equal (unitNamed "f" file).Cyclomatic 4 "two handlers and a guard"
