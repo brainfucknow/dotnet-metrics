@@ -1,0 +1,398 @@
+/// The C# adapter: Roslyn's syntax tree read into the model the metrics share.
+///
+/// The decision table (cyclomatic complexity), one each:
+///   if, ?:, while, do, for, foreach, catch, a case label, a switch expression
+///   arm other than a bare discard, &&, ||, ??, ??=, ?., and/or patterns
+///
+/// Cognitive complexity: if, ?:, switch, loops and catch add 1 plus nesting
+/// depth; else-if adds a flat 1; a run of like logical operators adds a flat 1;
+/// goto adds a flat 1; lambdas and anonymous methods add nothing but nest what
+/// they hold. Local functions are named helpers, measured as units of their own.
+module DotnetMetrics.CSharp
+
+open Microsoft.CodeAnalysis
+open Microsoft.CodeAnalysis.CSharp
+open Microsoft.CodeAnalysis.CSharp.Syntax
+open DotnetMetrics.Syntax
+
+let private parseOptions = CSharpParseOptions (LanguageVersion.Preview, DocumentationMode.Parse)
+
+let private startLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Line + 1
+let private endLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).EndLinePosition.Line + 1
+let private startColumn (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Character + 1
+
+/// The nodes under n, not descending into (nor yielding) those stop picks.
+let rec private within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
+    seq {
+        for c in n.ChildNodes () do
+            if not (stop c) then
+                yield c
+                yield! within stop c
+    }
+
+// --- tokens ---------------------------------------------------------------
+
+let private closing =
+    set [ SyntaxKind.CloseParenToken
+          SyntaxKind.CloseBraceToken
+          SyntaxKind.CloseBracketToken
+          SyntaxKind.SemicolonToken
+          SyntaxKind.CommaToken ]
+
+let private tokenKind (t: SyntaxToken) =
+    let k = t.Kind ()
+    if k = SyntaxKind.IdentifierToken then Identifier
+    elif k = SyntaxKind.NumericLiteralToken || k = SyntaxKind.CharacterLiteralToken then Literal
+    elif k.ToString().Contains "String" || k.ToString().Contains "RawString" then StringLiteral
+    elif k = SyntaxKind.TrueKeyword || k = SyntaxKind.FalseKeyword || k = SyntaxKind.NullKeyword then Literal
+    elif SyntaxFacts.IsKeywordKind k then Keyword
+    elif closing.Contains k then Closing
+    else Operator
+
+let private token (t: SyntaxToken) =
+    let span = t.SyntaxTree.GetLineSpan t.Span
+    { Kind = tokenKind t
+      Text = t.Text
+      Line = span.StartLinePosition.Line + 1
+      Column = span.StartLinePosition.Character + 1 }
+
+let private tokensOf (spans: Text.TextSpan list) (n: SyntaxNode) =
+    n.DescendantTokens ()
+    |> Seq.filter (fun t -> not (t.IsKind SyntaxKind.EndOfFileToken) && not (t.IsMissing))
+    |> Seq.filter (fun t -> spans |> List.forall (fun s -> not (s.Contains t.Span)))
+    |> Seq.map token
+    |> List.ofSeq
+
+let private declaredName (n: SyntaxNode) =
+    match n with
+    | :? ParameterSyntax as p -> Some p.Identifier.Text
+    | :? VariableDeclaratorSyntax as v -> Some v.Identifier.Text
+    | :? SingleVariableDesignationSyntax as d -> Some d.Identifier.Text
+    | :? ForEachStatementSyntax as f -> Some f.Identifier.Text
+    | :? CatchDeclarationSyntax as c -> Some c.Identifier.Text
+    | :? LocalFunctionStatementSyntax as l -> Some l.Identifier.Text
+    | :? FromClauseSyntax as q -> Some q.Identifier.Text
+    | :? LetClauseSyntax as q -> Some q.Identifier.Text
+    | :? JoinClauseSyntax as q -> Some q.Identifier.Text
+    | :? QueryContinuationSyntax as q -> Some q.Identifier.Text
+    | _ -> None
+
+let private locals (n: SyntaxNode) =
+    n.DescendantNodesAndSelf () |> Seq.choose declaredName |> Seq.filter ((<>) "") |> Set.ofSeq
+
+// --- decisions and flow ---------------------------------------------------
+
+let private decision (n: SyntaxNode) =
+    match n.Kind () with
+    | SyntaxKind.IfStatement -> Some "if"
+    | SyntaxKind.ConditionalExpression -> Some "?:"
+    | SyntaxKind.WhileStatement -> Some "while"
+    | SyntaxKind.DoStatement -> Some "do"
+    | SyntaxKind.ForStatement -> Some "for"
+    | SyntaxKind.ForEachStatement
+    | SyntaxKind.ForEachVariableStatement -> Some "foreach"
+    | SyntaxKind.CatchClause -> Some "catch"
+    | SyntaxKind.CaseSwitchLabel
+    | SyntaxKind.CasePatternSwitchLabel -> Some "case"
+    | SyntaxKind.SwitchExpressionArm ->
+        let arm = n :?> SwitchExpressionArmSyntax
+        if arm.Pattern :? DiscardPatternSyntax && isNull arm.WhenClause then None else Some "arm"
+    | SyntaxKind.LogicalAndExpression -> Some "&&"
+    | SyntaxKind.LogicalOrExpression -> Some "||"
+    | SyntaxKind.CoalesceExpression -> Some "??"
+    | SyntaxKind.CoalesceAssignmentExpression -> Some "??="
+    | SyntaxKind.ConditionalAccessExpression -> Some "?."
+    | SyntaxKind.AndPattern -> Some "and"
+    | SyntaxKind.OrPattern -> Some "or"
+    | _ -> None
+
+let private decisions stop (n: SyntaxNode) = within stop n |> Seq.choose decision |> List.ofSeq
+
+let private logical (n: SyntaxNode) =
+    match n.Kind () with
+    | SyntaxKind.LogicalAndExpression
+    | SyntaxKind.LogicalOrExpression
+    | SyntaxKind.CoalesceExpression
+    | SyntaxKind.AndPattern
+    | SyntaxKind.OrPattern -> true
+    | _ -> false
+
+let private loop (n: SyntaxNode) =
+    n :? WhileStatementSyntax || n :? DoStatementSyntax || n :? ForStatementSyntax || n :? CommonForEachStatementSyntax
+
+let rec private flow (stop: SyntaxNode -> bool) (n: SyntaxNode) : Flow =
+    let children (x: SyntaxNode) = x.ChildNodes () |> Seq.filter (stop >> not) |> Seq.map (flow stop) |> Cognitive.sequence
+    let ofNode (x: SyntaxNode) = if isNull x || stop x then Leaf else flow stop x
+    match n with
+    | :? IfStatementSyntax as s ->
+        let elseFlow =
+            match s.Else with
+            | null -> Leaf
+            | e -> Else (ofNode e.Statement)
+        If (ofNode s.Condition, ofNode s.Statement, elseFlow)
+    | :? ConditionalExpressionSyntax as c -> If (ofNode c.Condition, ofNode c.WhenTrue, Else (ofNode c.WhenFalse))
+    | :? SwitchStatementSyntax as s -> Seq (ofNode s.Expression, Nest (s.Sections |> Seq.map (fun x -> children x) |> Cognitive.sequence))
+    | :? SwitchExpressionSyntax as s -> Seq (ofNode s.GoverningExpression, Nest (s.Arms |> Seq.map (fun x -> children x) |> Cognitive.sequence))
+    | _ when loop n -> Nest (children n)
+    | :? CatchClauseSyntax -> Nest (children n)
+    | _ when logical n -> if not (isNull n.Parent) && n.Parent.Kind () = n.Kind () then children n else Flat (children n)
+    | :? AnonymousFunctionExpressionSyntax -> Deep (children n)
+    | :? GotoStatementSyntax -> Flat Leaf
+    | _ -> children n
+
+// --- units ----------------------------------------------------------------
+
+let private isUnitNode (n: SyntaxNode) =
+    match n with
+    | :? BaseMethodDeclarationSyntax as m -> not (isNull m.Body && isNull m.ExpressionBody)
+    | :? LocalFunctionStatementSyntax -> true
+    | :? BasePropertyDeclarationSyntax as p ->
+        match p with
+        | :? PropertyDeclarationSyntax as prop when not (isNull prop.ExpressionBody) -> true
+        | :? IndexerDeclarationSyntax as ix when not (isNull ix.ExpressionBody) -> true
+        | _ ->
+            not (isNull p.AccessorList)
+            && p.AccessorList.Accessors |> Seq.exists (fun a -> not (isNull a.Body && isNull a.ExpressionBody))
+    | _ -> false
+
+let private isHelper (n: SyntaxNode) = n :? LocalFunctionStatementSyntax
+
+let private containerOf (n: SyntaxNode) =
+    n.Ancestors ()
+    |> Seq.choose (fun a ->
+        match a with
+        | :? BaseTypeDeclarationSyntax as t -> Some t.Identifier.Text
+        | :? LocalFunctionStatementSyntax as l -> Some l.Identifier.Text
+        | :? MethodDeclarationSyntax as m -> Some m.Identifier.Text
+        | :? ConstructorDeclarationSyntax as c -> Some c.Identifier.Text
+        | _ -> None)
+    |> Seq.rev
+    |> String.concat "."
+
+let private attributes (n: SyntaxNode) =
+    match n with
+    | :? MemberDeclarationSyntax as m -> m.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeName (a.Name.ToString ())) |> List.ofSeq
+    | :? LocalFunctionStatementSyntax as l -> l.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeName (a.Name.ToString ())) |> List.ofSeq
+    | _ -> []
+
+let private modifiers (n: SyntaxNode) =
+    match n with
+    | :? MemberDeclarationSyntax as m -> m.Modifiers |> Seq.map _.Text |> Set.ofSeq
+    | :? LocalFunctionStatementSyntax as l -> l.Modifiers |> Seq.map _.Text |> Set.ofSeq
+    | _ -> Set.empty
+
+let private accessModifiers = set [ "public"; "protected"; "internal"; "private" ]
+
+let private inInterface (n: SyntaxNode) = n.Parent :? InterfaceDeclarationSyntax
+
+let private isPrivate (n: SyntaxNode) =
+    match n with
+    | :? LocalFunctionStatementSyntax -> true
+    | _ ->
+        let ms = modifiers n
+        ms.Contains "private" && not (ms.Contains "protected")
+        || Set.intersect ms accessModifiers |> Set.isEmpty && not (inInterface n)
+
+let private nameAndKind (n: SyntaxNode) =
+    match n with
+    | :? MethodDeclarationSyntax as m -> m.Identifier.Text, "method"
+    | :? ConstructorDeclarationSyntax as c -> c.Identifier.Text, "constructor"
+    | :? DestructorDeclarationSyntax as d -> "~" + d.Identifier.Text, "finalizer"
+    | :? OperatorDeclarationSyntax as o -> "operator " + o.OperatorToken.Text, "operator"
+    | :? ConversionOperatorDeclarationSyntax as c -> "operator " + c.Type.ToString (), "operator"
+    | :? LocalFunctionStatementSyntax as l -> l.Identifier.Text, "local-function"
+    | :? PropertyDeclarationSyntax as p -> p.Identifier.Text, "property"
+    | :? IndexerDeclarationSyntax -> "this[]", "property"
+    | :? EventDeclarationSyntax as e -> e.Identifier.Text, "event"
+    | _ -> n.Kind().ToString (), "member"
+
+let private paramCount (n: SyntaxNode) =
+    match n with
+    | :? BaseMethodDeclarationSyntax as m -> m.ParameterList.Parameters.Count
+    | :? LocalFunctionStatementSyntax as l -> l.ParameterList.Parameters.Count
+    | :? IndexerDeclarationSyntax as i -> i.ParameterList.Parameters.Count
+    | _ -> 0
+
+let private pinnedNames = set [ "Main"; "Dispose"; "DisposeAsync"; "ToString"; "Equals"; "GetHashCode"; "CompareTo" ]
+
+let private pinned (n: SyntaxNode) name =
+    let ms = modifiers n
+    let explicitInterface =
+        match n with
+        | :? MethodDeclarationSyntax as m -> not (isNull m.ExplicitInterfaceSpecifier)
+        | _ -> false
+    let typeHasBase =
+        match n.Parent with
+        | :? TypeDeclarationSyntax as t -> not (isNull t.BaseList)
+        | _ -> false
+    not (List.isEmpty (attributes n))
+    || [ "override"; "abstract"; "extern"; "partial" ] |> List.exists ms.Contains
+    || explicitInterface
+    || inInterface n
+    || pinnedNames.Contains name
+    || (typeHasBase && not (isPrivate n))
+
+let private lloc stop (n: SyntaxNode) =
+    within stop n
+    |> Seq.filter (fun x -> (x :? StatementSyntax && not (x :? BlockSyntax)) || x :? ArrowExpressionClauseSyntax)
+    |> Seq.length
+
+let private unitOf (n: SyntaxNode) : ParsedUnit =
+    let helpers = n.DescendantNodes (fun d -> not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
+    let helperSpans = helpers |> List.map _.FullSpan
+    let ts = tokensOf helperSpans n
+    let name, kind = nameAndKind n
+    let kind = if kind = "method" && attributes n |> List.exists testAttributes.Contains then "test" else kind
+    let code =
+        match n with
+        | :? BaseMethodDeclarationSyntax as m -> [ m.ParameterList :> SyntaxNode; m.Body; m.ExpressionBody ]
+        | :? LocalFunctionStatementSyntax as l -> [ l.ParameterList :> SyntaxNode; l.Body; l.ExpressionBody ]
+        | :? PropertyDeclarationSyntax as p -> [ p.AccessorList :> SyntaxNode; p.ExpressionBody ]
+        | :? IndexerDeclarationSyntax as i -> [ i.ParameterList :> SyntaxNode; i.AccessorList; i.ExpressionBody ]
+        | :? BasePropertyDeclarationSyntax as p -> [ p.AccessorList :> SyntaxNode ]
+        | _ -> [ n ]
+        |> List.filter (isNull >> not)
+        |> List.collect (tokensOf helperSpans)
+    let tokensOfKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    { Name = name
+      Kind = kind
+      Container = containerOf n
+      Line = startLine n
+      Column = startColumn n
+      EndLine = endLine n
+      Helpers = helpers |> List.map (fun h -> startLine h, endLine h)
+      Params = paramCount n
+      Private = isPrivate n
+      Pinned = pinned n name
+      Operators = tokensOfKind [ Keyword; Operator ]
+      Operands = tokensOfKind [ Identifier; Literal; StringLiteral ]
+      Decisions = decisions isHelper n
+      Flow = flow isHelper n
+      Lloc = lloc isHelper n
+      Tokens = normalize (locals n) code
+      References = references (locals n) ts }
+
+// --- lint -----------------------------------------------------------------
+
+let private hasComment (t: SyntaxToken) =
+    Seq.append t.LeadingTrivia t.TrailingTrivia
+    |> Seq.exists (fun tr -> tr.IsKind SyntaxKind.SingleLineCommentTrivia || tr.IsKind SyntaxKind.MultiLineCommentTrivia)
+
+let private isBoolLiteral (e: ExpressionSyntax) =
+    e.IsKind SyntaxKind.TrueLiteralExpression || e.IsKind SyntaxKind.FalseLiteralExpression
+
+let private isZero (e: ExpressionSyntax) = e.IsKind SyntaxKind.NumericLiteralExpression && e.ToString () = "0"
+
+let private isCountCall (e: ExpressionSyntax) =
+    match e with
+    | :? InvocationExpressionSyntax as i ->
+        i.ArgumentList.Arguments.Count = 0
+        && (match i.Expression with
+            | :? MemberAccessExpressionSyntax as m -> m.Name.Identifier.Text = "Count"
+            | _ -> false)
+    | _ -> false
+
+let private inLoopBody (n: SyntaxNode) =
+    n.Ancestors ()
+    |> Seq.takeWhile (fun a -> not (a :? AnonymousFunctionExpressionSyntax || a :? LocalFunctionStatementSyntax || a :? MemberDeclarationSyntax))
+    |> Seq.exists loop
+
+let private hasStringLiteral (n: SyntaxNode) =
+    n.DescendantNodesAndSelf ()
+    |> Seq.exists (fun d -> d.IsKind SyntaxKind.StringLiteralExpression || d :? InterpolatedStringExpressionSyntax)
+
+let private lints path (root: SyntaxNode) =
+    let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+    [ for n in root.DescendantNodes () do
+          match n with
+          | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
+              yield at "empty-catch" n
+          | :? ThrowStatementSyntax as t when (t.Expression :? IdentifierNameSyntax) ->
+              let name = (t.Expression :?> IdentifierNameSyntax).Identifier.Text
+              let caught =
+                  n.Ancestors () |> Seq.tryPick (function :? CatchClauseSyntax as c -> Some c | _ -> None)
+                  |> Option.bind (fun c -> Option.ofObj c.Declaration) |> Option.map _.Identifier.Text
+              if caught = Some name then yield at "rethrow-caught" n
+          | :? MethodDeclarationSyntax as m when m.Modifiers |> Seq.exists (fun t -> t.Text = "async") && m.ReturnType.ToString () = "void" ->
+              let ps = m.ParameterList.Parameters
+              let handler = ps.Count = 2 && not (isNull ps[1].Type) && ps[1].Type.ToString().EndsWith "EventArgs"
+              if not handler then yield at "async-void" n
+          | :? InvocationExpressionSyntax as i ->
+              let callee = i.Expression.ToString ()
+              if callee = "GC.Collect" || callee = "System.GC.Collect" then yield at "gc-collect" n
+              match i.Expression with
+              | :? MemberAccessExpressionSyntax as m when i.ArgumentList.Arguments.Count = 0 ->
+                  let blocking =
+                      m.Name.Identifier.Text = "Wait"
+                      || m.Name.Identifier.Text = "GetResult" && m.Expression.ToString().EndsWith "GetAwaiter()"
+                  if blocking then yield at "blocking-wait" n
+              | _ -> ()
+          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
+              if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at "bool-literal-comparison" n
+              if (isCountCall b.Left && isZero b.Right) || (isCountCall b.Right && isZero b.Left) then yield at "count-for-any" n
+          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.GreaterThanExpression ->
+              if isCountCall b.Left && isZero b.Right then yield at "count-for-any" n
+          | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.AddAssignmentExpression && inLoopBody n && hasStringLiteral a.Right ->
+              yield at "string-concat-in-loop" n
+          | :? MethodDeclarationSyntax as m when m.Modifiers |> Seq.exists (fun t -> t.Text = "public") ->
+              let documented =
+                  m.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.SingleLineDocumentationCommentTrivia || t.IsKind SyntaxKind.MultiLineDocumentationCommentTrivia)
+              if not documented then yield at "missing-docstring" n
+          | _ -> () ]
+
+// --- the file -------------------------------------------------------------
+
+let private commentKinds =
+    set [ SyntaxKind.SingleLineCommentTrivia
+          SyntaxKind.MultiLineCommentTrivia
+          SyntaxKind.SingleLineDocumentationCommentTrivia
+          SyntaxKind.MultiLineDocumentationCommentTrivia
+          SyntaxKind.DisabledTextTrivia ]
+
+let private spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
+    let s = tree.GetLineSpan span
+    [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
+
+let parse (path: string) (source: string) : ParsedFile =
+    let tree = CSharpSyntaxTree.ParseText (source, parseOptions, path)
+    let root = tree.GetRoot ()
+    let allTokens = root.DescendantTokens () |> Seq.filter (fun t -> not (t.IsKind SyntaxKind.EndOfFileToken)) |> List.ofSeq
+    let trivia = root.DescendantTrivia (fun _ -> true) |> Seq.filter (fun t -> commentKinds.Contains (t.Kind ())) |> List.ofSeq
+    let codeLines = allTokens |> Seq.collect (fun t -> spanLines tree t.Span)
+    let commentLines = trivia |> Seq.collect (fun t -> spanLines tree t.Span)
+    let classes = lineClasses (lineCount source) codeLines commentLines
+    let extents =
+        root.DescendantNodes ()
+        |> Seq.filter (fun n -> n :? MemberDeclarationSyntax || n :? StatementSyntax)
+        |> Seq.map (fun n -> startLine n, endLine n)
+        |> List.ofSeq
+    let comments =
+        trivia
+        |> Seq.filter (fun t -> t.IsKind SyntaxKind.SingleLineCommentTrivia || t.IsKind SyntaxKind.MultiLineCommentTrivia)
+        |> Seq.map (fun t ->
+            let p = tree.GetLineSpan t.Span
+            p.StartLinePosition.Line + 1, p.StartLinePosition.Character + 1, t.ToString ())
+    let nodes = root.DescendantNodes () |> List.ofSeq
+    let fileTokens = allTokens |> List.map token
+    { Namespaces = nodes |> List.choose (function :? BaseNamespaceDeclarationSyntax as ns -> Some (ns.Name.ToString ()) | _ -> None) |> List.distinct
+      Imports =
+        nodes
+        |> List.choose (function
+            | :? UsingDirectiveSyntax as u when not (isNull u.NamespaceOrType) -> Some (u.NamespaceOrType.ToString ())
+            | _ -> None)
+        |> List.distinct
+      Declares =
+        nodes
+        |> List.choose (function
+            | :? BaseTypeDeclarationSyntax as t -> Some t.Identifier.Text
+            | :? DelegateDeclarationSyntax as d -> Some d.Identifier.Text
+            | _ -> None)
+        |> List.distinct
+      Mentions = mentions fileTokens
+      TopDecisions = decisions isUnitNode root
+      TopFlow = flow isUnitNode root
+      Units = nodes |> List.filter isUnitNode |> List.map unitOf
+      Tokens = normalize (locals root) fileTokens
+      Classes = classes
+      Ignores = ignoreMarkers classes extents comments
+      Lints = lints path root }
