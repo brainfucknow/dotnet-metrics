@@ -4,7 +4,7 @@
 /// The decision table (cyclomatic complexity):
 ///   if and elif -> 1 each
 ///   match, match!, function -> 1 per clause after the first, 1 per when guard
-///   try/with -> 1 per handler
+///   try/with -> 1 per handler, 1 per when guard
 ///   while, while!, for -> 1 each
 ///   && and || -> 1 each
 ///
@@ -198,7 +198,7 @@ let rec private decisions (e: SynExpr) : string list =
         | SynExpr.Match (clauses = cs)
         | SynExpr.MatchBang (clauses = cs)
         | SynExpr.MatchLambda (matchClauses = cs) -> matchDecisions cs
-        | SynExpr.TryWith (withCases = cs) -> cs |> List.map (fun _ -> "catch")
+        | SynExpr.TryWith (withCases = cs) -> (cs |> List.map (fun _ -> "catch")) @ (cs |> List.filter clauseGuarded |> List.map (fun _ -> "when"))
         | SynExpr.While _
         | SynExpr.WhileBang _ -> [ "while" ]
         | SynExpr.For _
@@ -228,6 +228,17 @@ let rec private flowOf (parentOp: string option) (e: SynExpr) : Flow =
     | SynExpr.Lambda _
     | SynExpr.ObjExpr _ -> Deep (all (children e))
     | _ -> all (children e)
+
+/// A binding's body as its own: a function bound to a lambda or `function`
+/// doesn't nest what it holds. One with parameters returns that lambda, so it does.
+let private bodyFlow (SynBinding (headPat = head; expr = e)) =
+    match head, stripTyped e with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)), _ -> flowOf None e
+    | _, (SynExpr.Lambda _ | SynExpr.MatchLambda _ as lambda) ->
+        match flowOf None lambda with
+        | Deep f -> f
+        | f -> f
+    | _ -> flowOf None e
 
 let rec private lloc (e: SynExpr) : int =
     let own =
@@ -352,7 +363,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Operators = ofKind [ Keyword; Operator ]
           Operands = ofKind [ Identifier; Literal; StringLiteral ]
           Decisions = decisions body
-          Flow = flowOf None body
+          Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           References = references locals ts }
@@ -376,11 +387,22 @@ let private (++) a b =
       Imports = a.Imports @ b.Imports
       Declares = a.Declares @ b.Declares }
 
+/// Code outside any function, its helpers measured as units of their own,
+/// contained in the value they belong to when it has a name.
+let private topLevel ctx container (owned: (string option * SynExpr) list) =
+    let inside name =
+        match name with
+        | Some n when container = "" -> n
+        | Some n -> container + "." + n
+        | None -> container
+    { empty with
+        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) "local-function" true false))
+        Top = owned |> List.map snd }
+
 let private letBindings ctx container classLet (bs: SynBinding list) =
     let functions, values = bs |> List.partition hasArgs
-    { empty with
-        Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b)
-        Top = values |> List.map bindingExpr }
+    { empty with Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b) }
+    ++ topLevel ctx container (values |> List.map (fun (SynBinding (headPat = head; expr = e)) -> headName head, e))
 
 let private memberUnits ctx container pinned (b: SynBinding) =
     unitsOf ctx container (if isProperty b then "property" else "method") (isPrivateBinding b) pinned b
@@ -389,13 +411,31 @@ let rec private members ctx container (ms: SynMemberDefn list) =
     ms
     |> List.map (function
         | SynMemberDefn.Member (b, _) -> { empty with Units = memberUnits ctx container false b }
-        | SynMemberDefn.GetSetMember (get, set, _, _) ->
-            { empty with Units = (Option.toList get @ Option.toList set) |> List.collect (memberUnits ctx container false) }
+        | SynMemberDefn.GetSetMember (get, set, r, _) ->
+            let accessors = (Option.toList get @ Option.toList set) |> List.map (memberUnits ctx container false)
+            let property =
+                match accessors |> List.map List.head with
+                | [ g; s ] ->
+                    [ { g with
+                          Helpers = g.Helpers @ s.Helpers
+                          Params = min g.Params s.Params
+                          Private = g.Private && s.Private
+                          Pinned = g.Pinned || s.Pinned
+                          Operators = g.Operators @ s.Operators
+                          Operands = g.Operands @ s.Operands
+                          Decisions = g.Decisions @ s.Decisions
+                          Flow = Cognitive.sequence [ g.Flow; s.Flow ]
+                          Lloc = g.Lloc + s.Lloc - 1
+                          Tokens = g.Tokens @ s.Tokens
+                          References = g.References @ s.References } ]
+                | units -> units
+                |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine })
+            { empty with Units = property @ (accessors |> List.collect List.tail) }
         | SynMemberDefn.LetBindings (bindings = bs) -> letBindings ctx container true bs
         | SynMemberDefn.Interface (members = Some ms) ->
             let inner = members ctx container ms
             { inner with Units = inner.Units |> List.map (fun u -> { u with Pinned = true }) }
-        | SynMemberDefn.AutoProperty (synExpr = e) -> { empty with Top = [ e ] }
+        | SynMemberDefn.AutoProperty (ident = ident; synExpr = e) -> topLevel ctx container [ Some ident.idText, e ]
         | _ -> empty)
     |> List.fold (++) empty
 
@@ -417,7 +457,7 @@ let rec private decls ctx container (ds: SynModuleDecl list) =
             let name = longName ids
             let full = if container = "" then name else container + "." + name
             decls ctx full inner ++ { empty with Declares = [ name ]; Namespaces = [ full ] }
-        | SynModuleDecl.Expr (e, _) -> { empty with Top = [ e ] }
+        | SynModuleDecl.Expr (e, _) -> topLevel ctx container [ None, e ]
         | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), _) -> { empty with Imports = [ longName ids ] }
         | SynModuleDecl.NamespaceFragment m -> moduleOrNamespace ctx m
         | _ -> empty)

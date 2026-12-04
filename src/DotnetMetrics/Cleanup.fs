@@ -29,10 +29,21 @@ let private candidates (file: FileMetrics) isPrivate =
 
 let private entry (file: FileMetrics) (f: FunctionMetrics) = { Path = file.Path; Name = f.Name; Line = f.Line }
 
+/// Mentions in f's file and in the other files of its language that declare a
+/// type enclosing it, where more parts of a partial type may live.
+let private privateMentions (files: FileMetrics list) (file: FileMetrics) (f: FunctionMetrics) =
+    let key = Syntax.nameKey file.Language
+    let enclosing = f.Container.Split '.' |> Array.map key |> Set.ofArray
+    let parts =
+        files
+        |> List.filter (fun o ->
+            o.Path <> file.Path && o.Language = file.Language && o.Declares |> List.exists (key >> enclosing.Contains))
+    sum (file :: parts |> List.map (fun o -> keyed o.Language o.Mentions))
+
 let unusedPrivate (files: FileMetrics list) =
     [ for file in files do
           for f in candidates file true do
-              let mentions = keyed file.Language file.Mentions
+              let mentions = privateMentions files file f
               if mentionsOf mentions (Syntax.nameKey file.Language f.SimpleName) - selfRefs file.Language f <= 0 then yield entry file f ]
 
 let private namespacePattern (pattern: string) =

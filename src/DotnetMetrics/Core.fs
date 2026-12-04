@@ -281,7 +281,8 @@ let analyzeFiles (sources: (string * string) list) opts =
     analyzeLoaded (sources |> List.map (fun (p, s) -> p, (fun () -> s))) opts
 
 /// Every C# and F# file under dir, as the analyzer writes paths, leaving out
-/// hidden directories, bin and obj.
+/// hidden directories, bin and obj. Directory links aren't followed, so a link
+/// loop can't list a file twice.
 let sourceFiles (dir: string) =
     let rec walk (d: string) =
         seq {
@@ -289,7 +290,8 @@ let sourceFiles (dir: string) =
                 yield f
             for sub in Directory.EnumerateDirectories d do
                 let name = Path.GetFileName sub
-                if not (name.StartsWith ".") && name <> "bin" && name <> "obj" && name <> "node_modules" then
+                let link = File.GetAttributes(sub).HasFlag FileAttributes.ReparsePoint
+                if not link && not (name.StartsWith ".") && name <> "bin" && name <> "obj" && name <> "node_modules" then
                     yield! walk sub
         }
     walk dir

@@ -102,6 +102,41 @@ let tests =
         test "a comment that only mentions the marker is none" {
             Check.isEmpty (csharp "class A\n{\n    // see dotnet-metrics:ignore\n    void M() { }\n}\n").Ignores ""
         }
+        test "a local function leaves out the local functions inside it" {
+            let source = "class A\n{\n    int Outer(int a)\n    {\n        int L1(int b)\n        {\n            int L2(int c)\n            {\n                if (c > 0) return 1;\n                return 2;\n            }\n            return L2(b);\n        }\n        return L1(a);\n    }\n}\n"
+            let l1 = csharp source |> unitNamed "L1"
+            Check.equal l1.Locs.Sloc 4 "L2's lines are its own"
+            Check.isFalse (List.contains "if" l1.Tokens) "L2's tokens are its own"
+        }
+        test "the string keyword is no string literal" {
+            let f = csharp "class A { string F() { string s = null; return s; } }" |> unitNamed "F"
+            Check.contains f.Tokens "string" ""
+            Check.isFalse (List.contains "\"\"" f.Tokens) "no string literal in F"
+        }
+        test "+= in a loop is string concatenation only when it adds a string" {
+            let rules body = (csharp ("class A { void F(int[] xs) { int n = 0; var s = \"\"; foreach (var x in xs) { " + body + " } } }")).Lints |> List.map _.Rule
+            Check.isEmpty (rules "n += \"abc\".Length;") "an int added to"
+            Check.isEmpty (rules "n += F(\"abc\");") "a call that takes a string"
+            Check.equal (rules "s += \"x\";") [ "string-concat-in-loop" ] ""
+            Check.equal (rules "s += $\"{x}\";") [ "string-concat-in-loop" ] ""
+            Check.equal (rules "s += x + \",\";") [ "string-concat-in-loop" ] ""
+        }
+        test "a public async void method is checked for its doc comment too" {
+            let rules = (csharp "class A { public async void Fire() { } }").Lints |> List.map _.Rule |> List.sort
+            Check.equal rules [ "async-void"; "missing-docstring" ] ""
+        }
+        test "count-for-any in every spelling of more than none" {
+            for cond in [ "xs.Count() > 0"; "0 < xs.Count()"; "xs.Count() >= 1"; "1 <= xs.Count()"; "xs.Count() != 0"; "0 != xs.Count()"; "xs.Count() == 0" ] do
+                let rules = (csharp ("class A { bool F(int[] xs) => " + cond + "; }")).Lints |> List.map _.Rule
+                Check.equal rules [ "count-for-any" ] cond
+            for cond in [ "xs.Count() > 1"; "xs.Count() >= 0"; "xs.Count() < 0" ] do
+                Check.isEmpty (csharp ("class A { bool F(int[] xs) => " + cond + "; }")).Lints cond
+        }
+        test "C# names are case-sensitive in lints and pins" {
+            let file = csharp "class A { static void main() { } [fact] void T() { } bool F(int[] xs) => xs.count() > 0; }"
+            Check.isFalse (unitNamed "main" file).Pinned "main is not Main"
+            Check.isEmpty file.Lints "count is not Count"
+        }
         test "same shape with other names compresses alike" {
             let a = csharp "class A { int F(int x) { var y = x + 1; return y * 2; } }" |> unitNamed "F"
             let b = csharp "class B { int G(int q) { var w = q + 1; return w * 2; } }" |> unitNamed "G"

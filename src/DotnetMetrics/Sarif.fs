@@ -31,9 +31,21 @@ let private obj (pairs: (string * obj) list) : JsonNode =
 
 let private arr (xs: JsonNode seq) = JsonArray (Array.ofSeq xs) :> JsonNode
 
+/// path as a URI reference: relative paths stay relative, rooted ones become file URIs.
+let private uri (path: string) =
+    let drive (segment: string) = segment.Length = 2 && segment[1] = ':' && System.Char.IsAsciiLetter segment[0]
+    let path = path.Replace (System.IO.Path.DirectorySeparatorChar, '/')
+    let escaped =
+        path.Split '/'
+        |> Array.mapi (fun i s -> if i = 0 && drive s then s else System.Uri.EscapeDataString s)
+        |> String.concat "/"
+    if path.StartsWith "/" then "file://" + escaped
+    elif System.IO.Path.IsPathRooted path then "file:///" + escaped
+    else escaped
+
 let private location (path: string) line (column: int option) (endLine: int option) =
     let region = [ "startLine", box (max 1 line) ] @ (column |> Option.map (fun c -> "startColumn", box c) |> Option.toList) @ (endLine |> Option.map (fun e -> "endLine", box e) |> Option.toList)
-    arr [ obj [ "physicalLocation", box (obj [ "artifactLocation", box (obj [ "uri", box path ]); "region", box (obj region) ]) ] ]
+    arr [ obj [ "physicalLocation", box (obj [ "artifactLocation", box (obj [ "uri", box (uri path) ]); "region", box (obj region) ]) ] ]
 
 let private result (rule: string) (lvl: string) (text: string) locations =
     obj [ "ruleId", box rule; "level", box lvl; "message", box (obj [ "text", box text ]); "locations", box locations ]

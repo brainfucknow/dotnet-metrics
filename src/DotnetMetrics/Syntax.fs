@@ -120,7 +120,13 @@ let mentions (tokens: Token seq) =
 let testAttributes =
     set [ "Fact"; "Theory"; "Test"; "TestCase"; "TestCaseSource"; "TestMethod"; "DataTestMethod"; "Property"; "Tests" ]
 
-/// An attribute's name as written, without namespace or Attribute suffix.
-let attributeName (name: string) =
+/// An attribute's name as written, without namespace or Attribute suffix, to code in language.
+let attributeNameIn language (name: string) =
     let last = name.Split('.') |> Array.last
-    if last.EndsWith "Attribute" && last.Length > 9 then last.Substring (0, last.Length - 9) else last
+    if last.EndsWith ("Attribute", comparison language) && last.Length > 9 then last.Substring (0, last.Length - 9) else last
+
+/// An attribute's name as written, without namespace or Attribute suffix.
+let attributeName (name: string) = attributeNameIn "" name
+
+/// Does an attribute name mark a test, to code in language?
+let isTestAttribute language (name: string) = testAttributes |> Set.exists (sameName language name)

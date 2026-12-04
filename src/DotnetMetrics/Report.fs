@@ -69,7 +69,7 @@ let private changesNote (e: QueueEntry) =
 let private queueLine i (e: QueueEntry) =
     let figures = if e.Kind = "file" then e.Violations |> List.map fileFigure |> String.concat ", " else functionFigures e
     let actions = String.concat " " e.Actions
-    $"{i + 1}. **{Rules.bandName e.Severity}** `{e.Name}`{location e}: {figures}{changesNote e}. {actions}\n"
+    $"{i + 1}. **{Rules.bandName e.Severity}** {code e.Name}{location e}: {figures}{changesNote e}. {actions}\n"
 
 let renderQueue (entries: QueueEntry list) top =
     "## Refactoring queue\n\n"
@@ -84,9 +84,9 @@ let private scoreMove (c: Change) =
     let changed =
         if c.Changed.IsEmpty then ""
         else " (" + (c.Changed |> List.sortBy fst |> List.map (fun (k, (a, b)) -> $"{k} {fmt a} → {fmt b}") |> String.concat ", ") + ")"
-    $"- `{c.Entry.Name}`{location c.Entry}: score {c.BeforeScore:F1} → {c.Entry.Score:F1}{changed}\n"
+    $"- {code c.Entry.Name}{location c.Entry}: score {fmt c.BeforeScore} → {fmt c.Entry.Score}{changed}\n"
 
-let private namedEntry (e: QueueEntry) = $"- `{e.Name}`{location e}\n"
+let private namedEntry (e: QueueEntry) = $"- {code e.Name}{location e}\n"
 
 let private baselineGroup title (ls: string list) top =
     if ls.IsEmpty then ""
@@ -167,7 +167,7 @@ let duplicatesIntro (limits: Limits) =
     + $"The distance is their normalized compression distance, 0 for the same code; pairs at or under {maxDText} are listed, closest first. "
     + $"Extract what they share, or keep one. Tests aside, and definitions under {fmt minT} tokens."
 
-let place (p: Place) = $"`{p.Name}` ({p.Path}:{p.Line}-{p.EndLine})"
+let place (p: Place) = $"{code p.Name} ({p.Path}:{p.Line}-{p.EndLine})"
 
 let renderDuplicates (r: AnalysisResult) top =
     "## Near-duplicates\n\n" + duplicatesIntro r.Thresholds + "\n\n"
@@ -184,7 +184,7 @@ let private capped (ls: string list) =
     lines (List.truncate defaultTop ls)
     + if ls.Length > defaultTop then $"\nand {ls.Length - defaultTop} more; use `--format json` for all.\n" else ""
 
-let private functionLine (c: CleanupEntry) = $"- `{c.Name}` ({c.Path}:{c.Line})\n"
+let private functionLine (c: CleanupEntry) = $"- {code c.Name} ({c.Path}:{c.Line})\n"
 
 let private cleanupPart title (ls: string list) = if ls.IsEmpty then "" else $"### {title}\n\n{capped ls}\n"
 
@@ -211,7 +211,7 @@ let renderLints (ls: LintFinding list) =
 
 let renderErrors (errors: FileError list) =
     if errors.IsEmpty then ""
-    else "## Files not analyzed\n\n" + (errors |> List.sortBy _.Path |> List.map (fun e -> $"- `{e.Path}`: {e.Error}\n") |> lines) + "\n"
+    else "## Files not analyzed\n\n" + (errors |> List.sortBy _.Path |> List.map (fun e -> $"- {code e.Path}: {e.Error}\n") |> lines) + "\n"
 
 let summaryRows (s: Summary) (queue: QueueEntry list) =
     let severity b = queue |> List.filter (fun e -> e.Severity = b) |> List.length |> string
@@ -252,7 +252,7 @@ let renderArchitecture (files: FileMetrics list) (edges: (string * string) list)
        |> lines)
     + "\n### Dependencies\n\n"
     + if edges.IsEmpty then "_no internal dependencies_\n"
-      else edges |> List.sort |> List.map (fun (a, b) -> $"- `{a}` -> `{b}`\n") |> lines
+      else edges |> List.sort |> List.map (fun (a, b) -> $"- {code a} -> {code b}\n") |> lines
 
 let thresholdRows (limits: Limits) =
     let get = Thresholds.get limits
