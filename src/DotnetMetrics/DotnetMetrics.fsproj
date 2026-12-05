@@ -3,10 +3,16 @@
     <OutputType>Exe</OutputType>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>dotnet-metrics</ToolCommandName>
-    <PackageId>DotnetMetrics</PackageId>
+    <PackageId>Brainfucknow.DotnetMetrics</PackageId>
     <Version>0.1.0</Version>
     <Description>Code metrics for C#, F# and Visual Basic: complexity, Halstead, maintainability, coupling, hotspots, unusual changes, near-duplicates and a ranked refactoring queue.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <PackageLicenseExpression>EPL-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/brainfucknow/dotnet-metrics</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/brainfucknow/dotnet-metrics.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>metrics;complexity;halstead;maintainability;roslyn;fsharp;csharp;vb;dotnet-tool</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Model.fs" />
@@ -46,6 +52,9 @@
     <Compile Include="Program.fs" />
     <EmbeddedResource Include="Resources/report.css" LogicalName="DotnetMetrics.Resources.report.css" />
     <EmbeddedResource Include="Resources/report.js" LogicalName="DotnetMetrics.Resources.report.js" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Update="FSharp.Core" Version="10.0.115" />

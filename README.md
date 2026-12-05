@@ -37,12 +37,18 @@ dotnet run --project src/DotnetMetrics -- src --format json   # for tools, LLMs 
 dotnet run --project src/DotnetMetrics -- src --format sarif  # for code scanning
 ```
 
-It packs as a .NET tool:
+Install it from NuGet as a .NET tool:
+
+```console
+dotnet tool install --global Brainfucknow.DotnetMetrics
+dotnet-metrics src report.html
+```
+
+Or pack and install it from source:
 
 ```console
 dotnet pack src/DotnetMetrics -c Release
-dotnet tool install --global --add-source src/DotnetMetrics/bin/Release DotnetMetrics
-dotnet-metrics src report.html
+dotnet tool install --global --add-source src/DotnetMetrics/bin/Release Brainfucknow.DotnetMetrics
 ```
 
 Churn, hotspots and unusual changes need `git` on the PATH.
